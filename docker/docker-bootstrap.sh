@@ -4,7 +4,7 @@ set -e
 if [ "$1" = "app-gunicorn" ]; then
   exec gunicorn \
     --bind "0.0.0.0:8090" \
-    --workers "${GUNICORN_WORKERS:-2}" \
+    --workers "${GUNICORN_WORKERS:-1}" \
     --worker-class gthread \
     --threads "${GUNICORN_THREADS:-20}" \
     --timeout 60 \

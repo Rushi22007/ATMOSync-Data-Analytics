@@ -24,6 +24,7 @@ MARTS = [
     "MART_FINANCIAL_ARBITRAGE_LATEST",
     "MART_FINANCIAL_ARBITRAGE_BRIDGE",
     "MART_LIVE_MONITORING",
+    "MART_COMBINED_LOGISTICS",
 ]
 SNOWFLAKE_VIEWS = [
     "CITY_WEATHER_SUMMARY",
@@ -100,6 +101,14 @@ with app.app_context():
             .filter_by(database_name=name)
             .one_or_none()
         )
+        if database is None and name == "AtmoSync External Data":
+            database = (
+                db.session.query(Database)
+                .filter_by(database_name="AtmoSync Snowflake")
+                .one_or_none()
+            )
+            if database is not None:
+                database.database_name = name
         if database is None:
             database = Database(database_name=name, sqlalchemy_uri=uri)
 
@@ -153,7 +162,7 @@ with app.app_context():
     if snowflake_payload:
         sources.append(
             register_database(
-                "AtmoSync Snowflake",
+                "AtmoSync External Data",
                 snowflake_uri,
                 snowflake_payload["schema"],
                 SNOWFLAKE_VIEWS,

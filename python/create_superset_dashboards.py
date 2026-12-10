@@ -41,36 +41,46 @@ with app.app_context():
         "MART_FINANCIAL_ARBITRAGE_LATEST",
         "MART_FINANCIAL_ARBITRAGE_BRIDGE",
         "MART_LIVE_MONITORING",
+        "MART_COMBINED_LOGISTICS",
     }
     missing = required_datasets.difference(datasets)
     if missing:
         raise RuntimeError(f"Missing registered datasets: {', '.join(sorted(missing))}")
 
-    snowflake_database = (
+    external_database = (
         db.session.query(Database)
-        .filter_by(database_name="AtmoSync Snowflake")
+        .filter_by(database_name="AtmoSync External Data")
         .one_or_none()
     )
-    if snowflake_database is None:
-        raise RuntimeError("AtmoSync Snowflake is not registered in Superset")
-    snowflake_view_names = {
+    if external_database is None:
+        external_database = (
+            db.session.query(Database)
+            .filter_by(database_name="AtmoSync Snowflake")
+            .one_or_none()
+        )
+        if external_database is not None:
+            external_database.database_name = "AtmoSync External Data"
+            db.session.flush()
+    if external_database is None:
+        raise RuntimeError("AtmoSync External Data is not registered in Superset")
+    external_view_names = {
         "CITY_WEATHER_SUMMARY",
         "COUNTRY_WEATHER_SUMMARY",
         "SHIPMENT_OVERVIEW",
         "SHIPMENT_RISK_SUMMARY",
         "SHIPMENT_ZONE_SUMMARY",
     }
-    snowflake_datasets = {
+    external_datasets = {
         row.table_name: row
         for row in db.session.query(SqlaTable)
-        .filter(SqlaTable.database_id == snowflake_database.id)
+        .filter(SqlaTable.database_id == external_database.id)
         .all()
     }
-    missing_snowflake = snowflake_view_names.difference(snowflake_datasets)
-    if missing_snowflake:
+    missing_external = external_view_names.difference(external_datasets)
+    if missing_external:
         raise RuntimeError(
-            "Missing registered Snowflake views: "
-            + ", ".join(sorted(missing_snowflake))
+            "Missing registered external views: "
+            + ", ".join(sorted(missing_external))
         )
 
     # Fail before creating charts if a registered mart is unreachable.
@@ -89,30 +99,30 @@ with app.app_context():
                 )
             ]
 
-    snowflake_schema = next(iter(snowflake_datasets.values())).schema or "ANALYTICS"
-    with snowflake_database.get_sqla_engine(
-        schema=snowflake_schema, nullpool=True
+    external_schema = next(iter(external_datasets.values())).schema or "ANALYTICS"
+    with external_database.get_sqla_engine(
+        schema=external_schema, nullpool=True
     ) as engine:
         with engine.connect() as connection:
-            for name in sorted(snowflake_view_names):
+            for name in sorted(external_view_names):
                 connection.execute(
-                    text(f'SELECT 1 FROM "{snowflake_schema}"."{name}" LIMIT 1')
+                    text(f'SELECT 1 FROM "{external_schema}"."{name}" LIMIT 1')
                 )
 
-    # Existing registrations may predate Snowflake metadata introspection or have
+    # Existing registrations may predate external metadata introspection or have
     # been created without cached columns. Refresh before generating chart forms.
-    for dataset in snowflake_datasets.values():
+    for dataset in external_datasets.values():
         if not dataset.columns:
             dataset.fetch_metadata()
     db.session.flush()
 
     def register_virtual_dataset(name: str, description: str, sql: str) -> SqlaTable:
-        """Create/update a read-only Snowflake SQL dataset used to reshape wide summaries."""
+        """Create/update a read-only external SQL dataset used to reshape wide summaries."""
         dataset = (
             db.session.query(SqlaTable)
             .filter_by(
-                database_id=snowflake_database.id,
-                schema=snowflake_schema,
+                database_id=external_database.id,
+                schema=external_schema,
                 table_name=name,
             )
             .one_or_none()
@@ -121,8 +131,8 @@ with app.app_context():
         if is_new:
             dataset = SqlaTable(
                 table_name=name,
-                schema=snowflake_schema,
-                database=snowflake_database,
+                schema=external_schema,
+                database=external_database,
             )
         dataset.is_sqllab_view = True
         dataset.sql = sql
@@ -145,7 +155,7 @@ SELECT
     percentage,
     fail_safe_count,
     guardrail_count
-FROM {snowflake_schema}.SHIPMENT_RISK_SUMMARY
+FROM {external_schema}.SHIPMENT_RISK_SUMMARY
 """.strip()
     risk_bands = register_virtual_dataset(
         "VIZ_SHIPMENT_RISK_BANDS",
@@ -166,7 +176,7 @@ FROM {snowflake_schema}.SHIPMENT_RISK_SUMMARY
     ]
     zone_readings_sql = "\nUNION ALL\n".join(
         f"SELECT '{zone}' AS zone, '{position}' AS position, {field} AS avg_reading "
-        f"FROM {snowflake_schema}.SHIPMENT_ZONE_SUMMARY"
+        f"FROM {external_schema}.SHIPMENT_ZONE_SUMMARY"
         for zone, position, field in zone_rows
     )
     zone_readings = register_virtual_dataset(
@@ -184,7 +194,7 @@ FROM {snowflake_schema}.SHIPMENT_RISK_SUMMARY
     ]
     overview_signals_sql = "\nUNION ALL\n".join(
         f"SELECT '{label}' AS quality_signal, {field} AS record_count "
-        f"FROM {snowflake_schema}.SHIPMENT_OVERVIEW"
+        f"FROM {external_schema}.SHIPMENT_OVERVIEW"
         for label, field in overview_signals
     )
     overview_quality = register_virtual_dataset(
@@ -203,7 +213,7 @@ FROM {snowflake_schema}.SHIPMENT_RISK_SUMMARY
     ]
     overview_positions_sql = "\nUNION ALL\n".join(
         f"SELECT '{label}' AS position, {field} AS avg_reading "
-        f"FROM {snowflake_schema}.SHIPMENT_OVERVIEW"
+        f"FROM {external_schema}.SHIPMENT_OVERVIEW"
         for label, field in overview_positions
     )
     overview_position_profile = register_virtual_dataset(
@@ -212,7 +222,7 @@ FROM {snowflake_schema}.SHIPMENT_RISK_SUMMARY
         overview_positions_sql,
     )
 
-    datasets.update(snowflake_datasets)
+    datasets.update(external_datasets)
     datasets.update(
         {
             risk_bands.table_name: risk_bands,
@@ -306,6 +316,16 @@ FROM {snowflake_schema}.SHIPMENT_RISK_SUMMARY
             }
         ]
 
+    def historical_observation_filter() -> list[dict]:
+        return [{
+            "clause": "WHERE",
+            "subject": "record_type",
+            "operator": "==",
+            "comparator": "Historical observation",
+            "expressionType": "SIMPLE",
+            "filterOptionName": f"historical_rows_{uuid.uuid4().hex[:12]}",
+        }]
+
     # Start from project-owned form defaults. A clean Superset metadata database
     # has no sample charts to copy as templates.
     big_template = {
@@ -338,32 +358,32 @@ FROM {snowflake_schema}.SHIPMENT_RISK_SUMMARY
         "executive": {
             "title": "AtmoSync | Executive Overview",
             "slug": "atmosync-executive-overview",
-            "description": "Fleet health, container risk, alert volume and currency-aware financial exposure.",
+        "description": "Fleet health, container risk, alert volume and currency-aware financial exposure, combined with historical logistics observations.",
         },
         "health": {
             "title": "AtmoSync | Container Health Analytics",
             "slug": "atmosync-container-health-analytics",
-            "description": "Temperature, humidity, vibration and sensor exceptions from registered containers.",
+        "description": "Current and historical temperature, humidity, vibration and sensor exception analysis.",
         },
         "risk": {
             "title": "AtmoSync | Risk Intelligence",
             "slug": "atmosync-risk-intelligence",
-            "description": "Threshold-based risk classification, deviations and priority containers.",
+        "description": "Configured sensor risk classification with separately identified historical shipment delay indicators.",
         },
         "finance": {
             "title": "AtmoSync | Financial Arbitrage",
             "slug": "atmosync-financial-arbitrage",
-            "description": "Latest matched quotes, estimated shipment loss and net opportunity by currency.",
+        "description": "Current price-based opportunity estimates by currency plus historical transaction amounts in source units.",
         },
         "live": {
             "title": "AtmoSync | Live Container Monitoring",
             "slug": "atmosync-live-container-monitoring",
-            "description": "Live GPS positions, sensor freshness, shipment health and open alerts.",
+        "description": "Current container locations and sensor state with route details; historical observations remain identified separately.",
         },
-        "snowflake": {
-            "title": "AtmoSync | Snowflake Data Intelligence",
-            "slug": "atmosync-snowflake-data-intelligence",
-            "description": "Weather coverage and shipment quality summaries sourced directly from the five configured Snowflake views.",
+        "insights": {
+            "title": "AtmoSync | Weather & Shipment Insights",
+            "slug": "atmosync-weather-shipment-insights",
+            "description": "City and country weather coverage with shipment quality, risk and zone summaries.",
         },
     }
 
@@ -493,6 +513,9 @@ FROM {snowflake_schema}.SHIPMENT_RISK_SUMMARY
         metrics: list[dict],
         row: int,
         width: int = 6,
+        time_range: str = "Last 30 days",
+        series_by: list[str] | None = None,
+        filters: list[dict] | None = None,
     ) -> None:
         form = deepcopy(bar_template)
         form.update(
@@ -502,14 +525,14 @@ FROM {snowflake_schema}.SHIPMENT_RISK_SUMMARY
                 "xAxisForceCategorical": False,
                 "time_grain_sqla": "P1D",
                 "metrics": metrics,
-                "groupby": [],
-                "adhoc_filters": [],
+                "groupby": series_by or [],
+                "adhoc_filters": filters or [],
                 "row_limit": 5000,
                 "order_desc": False,
                 "color_scheme": "supersetColors",
-                "show_legend": len(metrics) > 1,
+                "show_legend": len(metrics) > 1 or bool(series_by),
                 "extra_form_data": {},
-                "time_range": "Last 30 days",
+                "time_range": time_range,
                 "rich_tooltip": True,
             }
         )
@@ -523,11 +546,12 @@ FROM {snowflake_schema}.SHIPMENT_RISK_SUMMARY
         metric_spec: dict,
         row: int,
         width: int = 6,
+        filters: list[dict] | None = None,
     ) -> None:
         form = {
             "groupby": [dimension],
             "metric": metric_spec,
-            "adhoc_filters": [],
+            "adhoc_filters": filters or [],
             "show_labels": True,
             "label_type": "key_percent",
             "show_legend": True,
@@ -549,6 +573,7 @@ FROM {snowflake_schema}.SHIPMENT_RISK_SUMMARY
         row: int,
         width: int = 12,
         filters: list[dict] | None = None,
+        row_limit: int = 500,
     ) -> None:
         form = deepcopy(table_template)
         form.update(
@@ -558,7 +583,7 @@ FROM {snowflake_schema}.SHIPMENT_RISK_SUMMARY
                 "metrics": [],
                 "adhoc_filters": filters or [],
                 "query_mode": "raw",
-                "row_limit": 500,
+                "row_limit": row_limit,
                 "server_page_length": 25,
                 "server_pagination": True,
                 "include_search": True,
@@ -571,12 +596,13 @@ FROM {snowflake_schema}.SHIPMENT_RISK_SUMMARY
         add_spec(dashboard, name, dataset_name, "table", form, row, width)
 
     def add_live_world_map(row: int = 0) -> None:
-        dataset = datasets["MART_LIVE_MONITORING"]
+        dataset_name = "MART_LIVE_MONITORING"
+        dataset = datasets[dataset_name]
         latitude = resolve_column_name(dataset, "current_latitude")
         longitude = resolve_column_name(dataset, "current_longitude")
         form = {
             "spatial": {"latCol": latitude, "lonCol": longitude, "type": "latlong"},
-            "point_radius_fixed": {"type": "fix", "value": 8},
+            "point_radius_fixed": {"type": "fix", "value": 7},
             "point_radius_unit": "Pixels",
             "mapbox_style": "https://tile.openstreetmap.org/{z}/{x}/{y}.png",
             "viewport": {"longitude": 48, "latitude": 28, "zoom": 2, "bearing": 0, "pitch": 0},
@@ -587,11 +613,19 @@ FROM {snowflake_schema}.SHIPMENT_RISK_SUMMARY
                 "product",
                 "origin",
                 "destination",
+                "container_status",
                 "health_status",
+                "route_source",
+                "route_progress_pct",
+                "last_reading_at",
                 "temperature_c",
+                "humidity_pct",
+                "vibration_g",
+                "sensor_freshness_seconds",
+                "latest_event_id",
                 "latest_reading_source",
             ],
-            "row_limit": 10000,
+            "row_limit": 1000,
             "adhoc_filters": [
                 {
                     "clause": "WHERE",
@@ -615,14 +649,19 @@ FROM {snowflake_schema}.SHIPMENT_RISK_SUMMARY
         }
         add_spec(
             "live",
-            "Live | Container GPS World Map",
-            "MART_LIVE_MONITORING",
+            "Fleet | Container GPS Tracking",
+            dataset_name,
             "deck_scatter",
             form,
             row,
-            12,
-            description="Current GPS fixes from the live monitoring mart. Containers without reported coordinates are omitted; hover for shipment and sensor details.",
-            legacy_names=("Live | Container World Map",),
+            8,
+            description="Select a marker to filter the tracking details beside the map. Review tracking ID, route source, origin, destination, route progress, shipment status, and the latest sensor reading. Demo routes are clearly labeled as illustrative.",
+            legacy_names=(
+                "Kaggle Sample | Reported GPS Locations (2024)",
+                "History | Reported GPS Locations (2024)",
+                "Live | Container GPS World Map",
+                "Live | Container World Map",
+            ),
         )
 
     def add_heatmap(
@@ -634,12 +673,13 @@ FROM {snowflake_schema}.SHIPMENT_RISK_SUMMARY
         metric_spec: dict,
         row: int,
         width: int = 6,
+        filters: list[dict] | None = None,
     ) -> None:
         form = {
             "x_axis": x_axis,
             "y_axis": y_axis,
             "metric": metric_spec,
-            "adhoc_filters": [],
+            "adhoc_filters": filters or [],
             "row_limit": 5000,
             "time_grain_sqla": "P1D",
             "linear_color_scheme": "blue_white_yellow",
@@ -700,6 +740,7 @@ FROM {snowflake_schema}.SHIPMENT_RISK_SUMMARY
         width: int = 6,
         description: str | None = None,
         legacy_names: tuple[str, ...] = (),
+        filters: list[dict] | None = None,
     ) -> None:
         form = {
             "series": series_field,
@@ -707,6 +748,7 @@ FROM {snowflake_schema}.SHIPMENT_RISK_SUMMARY
             "x": ensure_bubble_metric(dataset_name, x_field),
             "y": ensure_bubble_metric(dataset_name, y_field),
             "size": ensure_bubble_metric(dataset_name, size_field),
+            "adhoc_filters": filters or [],
             "row_limit": 1000,
             "max_bubble_size": "25",
             "opacity": 0.72,
@@ -1051,6 +1093,15 @@ FROM {snowflake_schema}.SHIPMENT_RISK_SUMMARY
 
     # Operations: native Superset map, status distribution and a searchable fleet table.
     add_live_world_map(0)
+    add_table(
+        "live",
+        "Fleet | Tracking Details",
+        "MART_LIVE_MONITORING",
+        ["container_id", "product", "origin", "destination", "route_source", "container_status", "route_progress_pct", "current_latitude", "current_longitude", "health_status", "temperature_c", "humidity_pct", "vibration_g", "last_reading_at", "latest_event_id", "latest_reading_source"],
+        0,
+        width=4,
+        row_limit=1000,
+    )
     add_pie(
         "live",
         "Live | Container Status",
@@ -1092,20 +1143,174 @@ FROM {snowflake_schema}.SHIPMENT_RISK_SUMMARY
         "live",
         "Live | Container Operations Board",
         "MART_LIVE_MONITORING",
-        ["container_id", "product", "origin", "destination", "container_status", "temperature_c", "humidity_pct", "vibration_g", "health_status", "risk_score", "sensor_freshness_seconds", "open_alert_count", "last_reading_at"],
+        ["container_id", "product", "origin", "destination", "route_source", "route_progress_pct", "container_status", "temperature_c", "humidity_pct", "vibration_g", "health_status", "risk_score", "sensor_freshness_seconds", "open_alert_count", "last_reading_at", "latest_reading_source"],
         3,
         width=12,
     )
 
-    # Snowflake intelligence: weather and shipment summaries are snapshots, not time series.
-    add_big_number("snowflake", "Snowflake | Sensor Records", "SHIPMENT_OVERVIEW", "total_records", "MAX", "Sensor records", 0, width=3)
-    add_big_number("snowflake", "Snowflake | Unique Shipments", "SHIPMENT_OVERVIEW", "unique_shipments", "MAX", "Unique shipments", 0, width=3)
-    add_big_number("snowflake", "Snowflake | Cities Covered", "CITY_WEATHER_SUMMARY", "city", "COUNT_DISTINCT", "Cities covered", 0, width=3)
-    add_big_number("snowflake", "Snowflake | Countries Covered", "COUNTRY_WEATHER_SUMMARY", "country", "COUNT_DISTINCT", "Countries covered", 0, width=3)
+    # The combined mart includes current telemetry and the full historical event set.
+    combined = "MART_COMBINED_LOGISTICS"
+    combined_record_count = metric(combined, "record_id", "COUNT_DISTINCT", "Logistics events")
+
+    add_big_number(
+        "executive", "History | Logistics Events", combined,
+        "record_id", "COUNT_DISTINCT", "Current and historical events", 5, width=3,
+    )
+    add_big_number(
+        "executive", "History | Source Assets", combined,
+        "source_asset_id", "COUNT_DISTINCT", "Source assets", 5, width=3,
+        filters=historical_observation_filter(),
+    )
+    add_big_number(
+        "executive", "History | Delay Flag Rate", combined,
+        "delay_indicator_pct", "AVG", "Observed delay flag rate (%)", 5, width=3,
+        number_format=".1f",
+        filters=historical_observation_filter(),
+    )
+    add_big_number(
+        "executive", "History | Transaction Amount", combined,
+        "transaction_amount_source_units", "SUM", "Transaction amount (source units)", 5, width=3,
+        filters=historical_observation_filter(),
+    )
+    add_line(
+        "executive", "History | Daily Observations and Delay Flags", combined,
+        "event_time",
+        [
+            combined_record_count,
+            metric(combined, "logistics_delay_flag", "SUM", "Rows with source delay flag"),
+        ],
+        6, width=12, time_range="No filter",
+    )
+    add_bar(
+        "executive", "History | Delay Flag Rate by Traffic", combined,
+        "traffic_status",
+        [metric(combined, "delay_indicator_pct", "AVG", "Observed delay flag rate (%)")],
+        7, width=6, filters=historical_observation_filter(),
+    )
+
+    add_line(
+        "health", "History | Reported Temperature Trend", combined,
+        "event_time", [metric(combined, "temperature_c", "AVG", "Reported temperature (°C)")],
+        3, width=6, time_range="No filter", series_by=["record_type"],
+    )
+    add_line(
+        "health", "History | Reported Humidity Trend", combined,
+        "event_time", [metric(combined, "humidity_pct", "AVG", "Reported humidity (%)")],
+        3, width=6, time_range="No filter", series_by=["record_type"],
+    )
+    add_bubble(
+        "health", "History | Temperature, Humidity and Wait Time", combined,
+        "temperature_c", "humidity_pct", "waiting_time_minutes", "sample_id", "shipment_status",
+        4, width=8,
+        description="Each point is one historical observation. Axes show the source temperature and humidity; bubble size shows waiting time and color shows source shipment status. No cold-chain threshold is inferred.",
+        filters=historical_observation_filter(),
+    )
+    add_table(
+        "health", "History | Historical Environment Observations", combined,
+        ["record_type", "container_id", "source_asset_id", "origin", "destination", "sample_id", "event_time", "temperature_c", "humidity_pct", "inventory_level", "shipment_status"],
+        5, filters=historical_observation_filter(), row_limit=1000,
+    )
+
+    add_pie(
+        "risk", "History | Observed Delay Flag Mix", combined,
+        "delay_status", combined_record_count, 3,
+        filters=historical_observation_filter(),
+    )
+    add_bar(
+        "risk", "History | Delay-Flagged Rows by Source Reason", combined,
+        "delay_reason_label",
+        [metric(combined, "logistics_delay_flag", "SUM", "Rows with source delay flag")],
+        3, filters=historical_observation_filter(),
+    )
+    add_heatmap(
+        "risk", "History | Delay Flag Rate by Traffic and Reason", combined,
+        "traffic_status", "delay_reason_label",
+        metric(combined, "delay_indicator_pct", "AVG", "Observed delay flag rate (%)"),
+        4, filters=historical_observation_filter(),
+    )
+    add_bubble(
+        "risk", "History | Waiting Time vs Delay Flag", combined,
+        "waiting_time_minutes", "delay_indicator_pct", "transaction_amount_source_units",
+        "sample_id", "traffic_status", 5,
+        description="Each point is one source observation. It compares waiting time with the source's binary delay flag; bubble size is transaction amount in unspecified source units. This is descriptive, not a predicted risk score.",
+        filters=historical_observation_filter(),
+    )
+    add_table(
+        "risk", "History | Rows with Source Delay Flag", combined,
+        ["sample_id", "source_asset_id", "event_time", "shipment_status", "logistics_delay_flag", "delay_reason_label", "traffic_status", "waiting_time_minutes"],
+        6,
+        filters=[{
+            "clause": "WHERE", "subject": "logistics_delay_flag", "operator": "==",
+            "comparator": 1, "expressionType": "SIMPLE",
+            "filterOptionName": f"history_delay_{uuid.uuid4().hex[:12]}",
+        }],
+        row_limit=1000,
+    )
+
+    add_big_number(
+        "finance", "History | Transaction Amount Total", combined,
+        "transaction_amount_source_units", "SUM", "Total transaction amount (source units)", 7, width=4,
+        filters=historical_observation_filter(),
+    )
+    add_big_number(
+        "finance", "History | Delay-Flagged Transaction Amount", combined,
+        "delayed_transaction_amount_source_units", "SUM", "Amount on delay-flagged rows (source units)", 7, width=4,
+        filters=historical_observation_filter(),
+    )
+    add_big_number(
+        "finance", "History | Average Transaction Amount", combined,
+        "transaction_amount_source_units", "AVG", "Average transaction amount (source units)", 7, width=4,
+        filters=historical_observation_filter(),
+    )
+    add_bar(
+        "finance", "History | Transaction Amount by Delay Flag", combined,
+        "delay_status",
+        [metric(combined, "transaction_amount_source_units", "SUM", "Transaction amount (source units)")],
+        8, width=6, filters=historical_observation_filter(),
+    )
+    add_line(
+        "finance", "History | Daily Transaction Amount", combined,
+        "event_time",
+        [
+            metric(combined, "transaction_amount_source_units", "SUM", "All transaction amount (source units)"),
+            metric(combined, "delayed_transaction_amount_source_units", "SUM", "Delay-flagged amount (source units)"),
+        ],
+        9, width=12, time_range="No filter", filters=historical_observation_filter(),
+    )
+    add_table(
+        "finance", "History | Transaction Records", combined,
+        ["sample_id", "event_time", "source_asset_id", "shipment_status", "delay_status", "transaction_amount_source_units", "delayed_transaction_amount_source_units", "delay_reason_label", "traffic_status"],
+        10, filters=historical_observation_filter(), row_limit=1000,
+    )
+
+    add_pie(
+        "live", "Logistics | Shipment Status Mix", combined,
+        "shipment_status", combined_record_count, 4, width=6,
+    )
+    add_bar(
+        "live", "History | Observations by Asset", combined,
+        "source_asset_id", [combined_record_count], 4, width=6,
+        filters=historical_observation_filter(),
+    )
+    add_line(
+        "live", "Logistics | Combined Event Timeline", combined,
+        "event_time", [combined_record_count], 5, width=12, time_range="No filter",
+    )
+    add_table(
+        "live", "Logistics | Unified Event Log", combined,
+        ["record_type", "container_id", "origin", "destination", "route_source", "sample_id", "event_time", "source_asset_id", "shipment_status", "logistics_delay_flag", "traffic_status", "latitude", "longitude", "temperature_c", "humidity_pct"],
+        6, row_limit=2000,
+    )
+
+    # External weather and shipment summaries are snapshots, not time series.
+    add_big_number("insights", "Shipment | Sensor Records", "SHIPMENT_OVERVIEW", "total_records", "MAX", "Sensor records", 0, width=3)
+    add_big_number("insights", "Shipment | Unique Shipments", "SHIPMENT_OVERVIEW", "unique_shipments", "MAX", "Unique shipments", 0, width=3)
+    add_big_number("insights", "Weather | Cities Covered", "CITY_WEATHER_SUMMARY", "city", "COUNT_DISTINCT", "Cities covered", 0, width=3)
+    add_big_number("insights", "Weather | Countries Covered", "COUNTRY_WEATHER_SUMMARY", "country", "COUNT_DISTINCT", "Countries covered", 0, width=3)
 
     add_bar(
-        "snowflake",
-        "Snowflake | Average Temperature by City",
+        "insights",
+        "Weather | Average Temperature by City",
         "CITY_WEATHER_SUMMARY",
         "city",
         [metric("CITY_WEATHER_SUMMARY", "avg_temperature", "MAX", "Average temperature")],
@@ -1114,8 +1319,8 @@ FROM {snowflake_schema}.SHIPMENT_RISK_SUMMARY
         horizontal=True,
     )
     add_bubble(
-        "snowflake",
-        "Snowflake | City Rainfall and Wind Relationship",
+        "insights",
+        "Weather | Rainfall vs Wind by City",
         "CITY_WEATHER_SUMMARY",
         "avg_rainfall",
         "avg_wind_speed",
@@ -1127,8 +1332,8 @@ FROM {snowflake_schema}.SHIPMENT_RISK_SUMMARY
         description="Each point represents a city. Horizontal position is average rainfall, vertical position is average wind speed, bubble size reflects average temperature, and color groups cities by country.",
     )
     add_bar(
-        "snowflake",
-        "Snowflake | Country Temperature Range",
+        "insights",
+        "Weather | Temperature Range by Country",
         "COUNTRY_WEATHER_SUMMARY",
         "country",
         [
@@ -1141,16 +1346,16 @@ FROM {snowflake_schema}.SHIPMENT_RISK_SUMMARY
         horizontal=True,
     )
     add_table(
-        "snowflake",
-        "Snowflake | City Weather Detail",
+        "insights",
+        "Weather | City Detail",
         "CITY_WEATHER_SUMMARY",
         ["city", "country", "total_records", "avg_temperature", "avg_min_temp", "avg_max_temp", "avg_rainfall", "avg_wind_speed"],
         5,
         width=12,
     )
     add_bar(
-        "snowflake",
-        "Snowflake | Shipment Record Quality Signals",
+        "insights",
+        "Shipment | Record Quality Signals",
         overview_quality.table_name,
         "quality_signal",
         [metric(overview_quality.table_name, "record_count", "MAX", "Records")],
@@ -1159,8 +1364,8 @@ FROM {snowflake_schema}.SHIPMENT_RISK_SUMMARY
         description="Compares the source view's total, trainable, incomplete, fail-safe and guardrail counters. Signals can overlap, so their bars should not be added together as a partition.",
     )
     add_pie(
-        "snowflake",
-        "Snowflake | Shipment Risk Profile",
+        "insights",
+        "Shipment | Risk Profile",
         risk_bands.table_name,
         "risk_band",
         metric(risk_bands.table_name, "percentage", "SUM", "Share of records (%)"),
@@ -1168,8 +1373,8 @@ FROM {snowflake_schema}.SHIPMENT_RISK_SUMMARY
         width=6,
     )
     add_heatmap(
-        "snowflake",
-        "Snowflake | Shipment Zone Position Heatmap",
+        "insights",
+        "Shipment | Zone Position Heatmap",
         zone_readings.table_name,
         "position",
         "zone",
@@ -1178,8 +1383,8 @@ FROM {snowflake_schema}.SHIPMENT_RISK_SUMMARY
         width=6,
     )
     add_bar(
-        "snowflake",
-        "Snowflake | Shipment Average by Position",
+        "insights",
+        "Shipment | Average by Position",
         overview_position_profile.table_name,
         "position",
         [metric(overview_position_profile.table_name, "avg_reading", "MAX", "Average reading")],
@@ -1218,6 +1423,20 @@ FROM {snowflake_schema}.SHIPMENT_RISK_SUMMARY
         dashboard = (
             db.session.query(Dashboard).filter_by(slug=metadata["slug"]).one_or_none()
             or db.session.query(Dashboard).filter_by(dashboard_title=metadata["title"]).one_or_none()
+            or (
+                db.session.query(Dashboard).filter_by(
+                    slug="atmosync-snowflake-data-intelligence"
+                ).one_or_none()
+                if key == "insights"
+                else None
+            )
+            or (
+                db.session.query(Dashboard).filter_by(
+                    dashboard_title="AtmoSync | Snowflake Data Intelligence"
+                ).one_or_none()
+                if key == "insights"
+                else None
+            )
         )
         if dashboard is None:
             dashboard = Dashboard(
@@ -1248,7 +1467,17 @@ FROM {snowflake_schema}.SHIPMENT_RISK_SUMMARY
             form["dashboards"] = [dashboard.id]
             chart = db.session.query(Slice).filter_by(slice_name=spec["name"]).one_or_none()
             if chart is None:
-                for legacy_name in spec["legacy_names"]:
+                legacy_names = list(spec["legacy_names"])
+                if spec["name"].startswith("History | "):
+                    legacy_names.append(
+                        spec["name"].replace("History | ", "Kaggle Sample | ", 1)
+                    )
+                elif spec["name"].startswith(("Weather | ", "Shipment | ")):
+                    legacy_names.append(
+                        spec["name"].replace("Weather | ", "Snowflake | ", 1)
+                        .replace("Shipment | ", "Snowflake | ", 1)
+                    )
+                for legacy_name in legacy_names:
                     chart = db.session.query(Slice).filter_by(slice_name=legacy_name).one_or_none()
                     if chart is not None:
                         chart.slice_name = spec["name"]
@@ -1350,7 +1579,7 @@ FROM {snowflake_schema}.SHIPMENT_RISK_SUMMARY
                 "timed_refresh_immune_slices": [],
                 "cross_filters_enabled": True,
                 "default_filters": "{}",
-                "refresh_frequency": 0,
+                "refresh_frequency": 60 if key == "live" else 0,
             },
             separators=(",", ":"),
         )
@@ -1365,5 +1594,16 @@ FROM {snowflake_schema}.SHIPMENT_RISK_SUMMARY
             }
         )
 
+    archived_legacy_charts = 0
+    for chart in db.session.query(Slice).all():
+        if chart.slice_name.startswith(("Snowflake | ", "Kaggle Sample | ")):
+            clean_title = chart.slice_name.split("|", 1)[1].strip()
+            chart.slice_name = f"Archive | {clean_title}"
+            archived_legacy_charts += 1
+
     db.session.commit()
-    print(json.dumps({"dashboards": built, "currency_count": len(currencies)}, indent=2))
+    print(json.dumps({
+        "dashboards": built,
+        "currency_count": len(currencies),
+        "legacy_chart_titles_cleaned": archived_legacy_charts,
+    }, indent=2))

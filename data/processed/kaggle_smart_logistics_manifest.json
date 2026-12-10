@@ -1,0 +1,50 @@
+{
+  "dataset": "ziya07/smart-logistics-supply-chain-dataset",
+  "title": "Smart Logistics Supply Chain Dataset",
+  "creator": "Ziya (Kaggle creator: ziya07)",
+  "version": "1",
+  "license": "CC0: Public Domain (Kaggle metadata)",
+  "source_url": "https://www.kaggle.com/datasets/ziya07/smart-logistics-supply-chain-dataset",
+  "accessed_utc": "2026-12-10T11:05:45.245581+00:00",
+  "source_file": "smart_logistics_dataset.csv",
+  "source_sha256": "d9c91a6bd89d9eeb4e5656b1c83df62b15da69d0bbea45afa317379b1e518762",
+  "clean_file": "kaggle_smart_logistics_1000.csv",
+  "clean_sha256": "58cbde3b2b1bff54f557e8213b57aea498df484223a912832330309ccbff9f22",
+  "rows": 1000,
+  "columns": 17,
+  "duplicate_source_rows_removed": 0,
+  "timestamp_range": {
+    "min": "2024-01-01 11:37:57",
+    "max": "2024-12-30 20:21:58"
+  },
+  "unique_assets": 10,
+  "shipment_status_counts": {
+    "Delayed": 350,
+    "In Transit": 312,
+    "Delivered": 338
+  },
+  "delay_flag_counts": {
+    "no_flag": 434,
+    "flagged": 566
+  },
+  "status_vs_delay_flag_disagreements": 216,
+  "flagged_rows_without_delay_reason": 147,
+  "missing_delay_reason_rows": 263,
+  "transformations": [
+    "Renamed fields to stable snake_case names and parsed timestamp/numeric types.",
+    "Trimmed text and standardized the source status and traffic labels.",
+    "Converted the literal source value 'None' in Logistics_Delay_Reason to an empty value; did not infer a reason.",
+    "Retained the source shipment status and binary delay flag independently where they disagree.",
+    "Kept all coordinates within valid latitude/longitude ranges; did not interpret them as routes or live locations.",
+    "Retained transaction amounts without a currency label because the source does not specify currency.",
+    "Added deterministic sample IDs from the original CSV row order."
+  ],
+  "limitations": [
+    "Source timestamps do not declare a timezone.",
+    "The source has 10 asset IDs and 1,000 timestamped rows; one source row is an observation, not a distinct container.",
+    "Temperature/humidity have no product-specific cold-chain limits; no spoilage probability is derived.",
+    "No vibration, contract price, market price, origin, or destination fields are present.",
+    "Coordinates vary across nearly the full globe for each asset and are not suitable for drawing actual truck routes.",
+    "The dataset is a static 2024 sample and is not a live sensor stream."
+  ]
+}

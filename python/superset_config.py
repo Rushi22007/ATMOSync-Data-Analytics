@@ -68,7 +68,7 @@ CELERY_CONFIG = CeleryConfig
 RESULTS_BACKEND = FileSystemCache("/app/superset_home/sqllab")
 RATELIMIT_STORAGE_URI = redis_url(5)
 WEBDRIVER_BASEURL = "http://superset:8090/"
-WEBDRIVER_BASEURL_USER_FRIENDLY = f"http://localhost:{os.getenv('SUPERSET_PORT', '8091')}/"
+WEBDRIVER_BASEURL_USER_FRIENDLY = f"http://localhost:{os.getenv('SUPERSET_PORT', '8090')}/"
 ALERT_REPORTS_NOTIFICATION_DRY_RUN = True
 SQLLAB_CTAS_NO_LIMIT = False
 

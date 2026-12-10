@@ -3,7 +3,12 @@ name: atmosync-visualization
 services:
   backend-postgres:
     image: postgres:17-alpine
-    env_file: .env
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:?Set POSTGRES_DB in .env}
+      POSTGRES_USER: ${POSTGRES_USER:?Set POSTGRES_USER in .env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      SUPERSET_DB_USER: ${SUPERSET_DB_USER:?Set SUPERSET_DB_USER in .env}
+      SUPERSET_DB_PASSWORD: ${SUPERSET_DB_PASSWORD:?Set SUPERSET_DB_PASSWORD in .env}
     ports:
       - "127.0.0.1:${POSTGRES_PORT:-5434}:5432"
     volumes:
@@ -77,8 +82,13 @@ services:
     build:
       context: .
       dockerfile: backend/Dockerfile
-    env_file: .env
     environment:
+      POSTGRES_DB: ${POSTGRES_DB:?Set POSTGRES_DB in .env}
+      POSTGRES_USER: ${POSTGRES_USER:?Set POSTGRES_USER in .env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      ATMOSYNC_API_KEY: ${ATMOSYNC_API_KEY:?Set ATMOSYNC_API_KEY in .env}
+      CACHE_TTL_SECONDS: ${CACHE_TTL_SECONDS:-15}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
       DATABASE_HOST: backend-postgres
       DATABASE_PORT: 5432
       KAFKA_BOOTSTRAP_SERVERS: kafka:9092
@@ -104,8 +114,11 @@ services:
     build:
       context: .
       dockerfile: backend/Dockerfile
-    env_file: .env
     environment:
+      POSTGRES_DB: ${POSTGRES_DB:?Set POSTGRES_DB in .env}
+      POSTGRES_USER: ${POSTGRES_USER:?Set POSTGRES_USER in .env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
       DATABASE_HOST: backend-postgres
       DATABASE_PORT: 5432
       KAFKA_BOOTSTRAP_SERVERS: kafka:9092
@@ -129,8 +142,8 @@ services:
   simulator:
     image: python:3.12-slim
     profiles: ["tools"]
-    env_file: .env
     environment:
+      ATMOSYNC_API_KEY: ${ATMOSYNC_API_KEY:?Set ATMOSYNC_API_KEY in .env}
       ATMOSYNC_API_URL: http://api:8000
     volumes:
       - ./python/simulate.py:/opt/atmosync/simulate.py:ro
@@ -140,9 +153,24 @@ services:
         condition: service_healthy
     restart: "no"
 
+  demo-simulator:
+    image: python:3.12-slim
+    profiles: ["demo"]
+    environment:
+      ATMOSYNC_API_KEY: ${ATMOSYNC_API_KEY:?Set ATMOSYNC_API_KEY in .env}
+      ATMOSYNC_API_URL: http://api:8000
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      DEMO_SIMULATOR_INTERVAL_SECONDS: ${DEMO_SIMULATOR_INTERVAL_SECONDS:-600}
+    volumes:
+      - ./python/simulate_demo_fleet.py:/opt/atmosync/simulate_demo_fleet.py:ro
+    command: ["python", "/opt/atmosync/simulate_demo_fleet.py"]
+    depends_on:
+      api:
+        condition: service_healthy
+    restart: unless-stopped
+
   superset-db:
     image: postgres:17-alpine
-    env_file: .env
     environment:
       POSTGRES_DB: ${SUPERSET_META_DB:-superset}
       POSTGRES_USER: ${SUPERSET_META_USER:-superset}
@@ -172,8 +200,17 @@ services:
     build:
       context: .
       dockerfile: deployment/superset/Dockerfile
-    env_file: .env
     environment:
+      SUPERSET_SECRET_KEY: ${SUPERSET_SECRET_KEY:?Set SUPERSET_SECRET_KEY in .env}
+      SUPERSET_META_DB: ${SUPERSET_META_DB:-superset}
+      SUPERSET_META_USER: ${SUPERSET_META_USER:-superset}
+      SUPERSET_META_PASSWORD: ${SUPERSET_META_PASSWORD:?Set SUPERSET_META_PASSWORD in .env}
+      SUPERSET_REDIS_URL: ${SUPERSET_REDIS_URL:-redis://superset-redis:6379}
+      SUPERSET_ADMIN_USERNAME: ${SUPERSET_ADMIN_USERNAME:?Set SUPERSET_ADMIN_USERNAME in .env}
+      SUPERSET_ADMIN_PASSWORD: ${SUPERSET_ADMIN_PASSWORD:?Set SUPERSET_ADMIN_PASSWORD in .env}
+      SUPERSET_ADMIN_FIRSTNAME: ${SUPERSET_ADMIN_FIRSTNAME:?Set SUPERSET_ADMIN_FIRSTNAME in .env}
+      SUPERSET_ADMIN_LASTNAME: ${SUPERSET_ADMIN_LASTNAME:?Set SUPERSET_ADMIN_LASTNAME in .env}
+      SUPERSET_ADMIN_EMAIL: ${SUPERSET_ADMIN_EMAIL:?Set SUPERSET_ADMIN_EMAIL in .env}
       SUPERSET_CONFIG_PATH: /app/pythonpath/superset_config.py
       PYTHONPATH: /app/pythonpath
     command: ["bash", "/app/atmosync/docker-init.sh"]
@@ -192,14 +229,21 @@ services:
     build:
       context: .
       dockerfile: deployment/superset/Dockerfile
-    env_file: .env
     environment:
+      SUPERSET_SECRET_KEY: ${SUPERSET_SECRET_KEY:?Set SUPERSET_SECRET_KEY in .env}
+      SUPERSET_META_DB: ${SUPERSET_META_DB:-superset}
+      SUPERSET_META_USER: ${SUPERSET_META_USER:-superset}
+      SUPERSET_META_PASSWORD: ${SUPERSET_META_PASSWORD:?Set SUPERSET_META_PASSWORD in .env}
+      SUPERSET_REDIS_URL: ${SUPERSET_REDIS_URL:-redis://superset-redis:6379}
+      SUPERSET_ADMIN_USERNAME: ${SUPERSET_ADMIN_USERNAME:?Set SUPERSET_ADMIN_USERNAME in .env}
       SUPERSET_CONFIG_PATH: /app/pythonpath/superset_config.py
       PYTHONPATH: /app/pythonpath
-      SUPERSET_PORT: ${SUPERSET_PORT:-8091}
+      SUPERSET_PORT: ${SUPERSET_PORT:-8090}
+      GUNICORN_WORKERS: ${GUNICORN_WORKERS:-1}
+      GUNICORN_THREADS: ${GUNICORN_THREADS:-20}
     command: ["bash", "/app/atmosync/docker-bootstrap.sh", "app-gunicorn"]
     ports:
-      - "${SUPERSET_BIND_ADDRESS:-127.0.0.1}:${SUPERSET_PORT:-8091}:8090"
+      - "${SUPERSET_BIND_ADDRESS:-127.0.0.1}:${SUPERSET_PORT:-8090}:8090"
     volumes:
       - superset-home:/app/superset_home
       - ./python/superset_register.py:/app/atmosync/superset_register.py:ro
@@ -219,11 +263,15 @@ services:
     build:
       context: .
       dockerfile: deployment/superset/Dockerfile
-    env_file: .env
     environment:
+      SUPERSET_SECRET_KEY: ${SUPERSET_SECRET_KEY:?Set SUPERSET_SECRET_KEY in .env}
+      SUPERSET_META_DB: ${SUPERSET_META_DB:-superset}
+      SUPERSET_META_USER: ${SUPERSET_META_USER:-superset}
+      SUPERSET_META_PASSWORD: ${SUPERSET_META_PASSWORD:?Set SUPERSET_META_PASSWORD in .env}
+      SUPERSET_REDIS_URL: ${SUPERSET_REDIS_URL:-redis://superset-redis:6379}
       SUPERSET_CONFIG_PATH: /app/pythonpath/superset_config.py
       PYTHONPATH: /app/pythonpath
-      SUPERSET_PORT: ${SUPERSET_PORT:-8091}
+      SUPERSET_PORT: ${SUPERSET_PORT:-8090}
       CELERYD_CONCURRENCY: 2
     command: ["bash", "/app/atmosync/docker-bootstrap.sh", "worker"]
     volumes:
@@ -243,11 +291,16 @@ services:
     build:
       context: .
       dockerfile: deployment/superset/Dockerfile
-    env_file: .env
+    working_dir: /app/superset_home
     environment:
+      SUPERSET_SECRET_KEY: ${SUPERSET_SECRET_KEY:?Set SUPERSET_SECRET_KEY in .env}
+      SUPERSET_META_DB: ${SUPERSET_META_DB:-superset}
+      SUPERSET_META_USER: ${SUPERSET_META_USER:-superset}
+      SUPERSET_META_PASSWORD: ${SUPERSET_META_PASSWORD:?Set SUPERSET_META_PASSWORD in .env}
+      SUPERSET_REDIS_URL: ${SUPERSET_REDIS_URL:-redis://superset-redis:6379}
       SUPERSET_CONFIG_PATH: /app/pythonpath/superset_config.py
       PYTHONPATH: /app/pythonpath
-      SUPERSET_PORT: ${SUPERSET_PORT:-8091}
+      SUPERSET_PORT: ${SUPERSET_PORT:-8090}
     command: ["bash", "/app/atmosync/docker-bootstrap.sh", "beat"]
     volumes:
       - superset-home:/app/superset_home

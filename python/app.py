@@ -33,6 +33,7 @@ MARTS = {
     "risk_intelligence": '"MART_RISK_INTELLIGENCE"',
     "financial_arbitrage": '"MART_FINANCIAL_ARBITRAGE"',
     "live_monitoring": '"MART_LIVE_MONITORING"',
+    "combined_logistics": '"MART_COMBINED_LOGISTICS"',
 }
 security = HTTPBearer(auto_error=False)
 
@@ -148,7 +149,7 @@ def database_conninfo() -> str:
 def require_api_key(credentials: HTTPAuthorizationCredentials | None = Depends(security)) -> None:
     expected = os.getenv("ATMOSYNC_API_KEY", "")
     if not expected:
-        raise HTTPException(status_code=503, detail="Set ATMOSYNC_API_KEY before using write endpoints.")
+        raise HTTPException(status_code=503, detail="Protected endpoints are unavailable until ATMOSYNC_API_KEY is set.")
     if credentials is None or credentials.scheme.casefold() != "bearer" or not secrets.compare_digest(credentials.credentials, expected):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Valid bearer token required.")
 
@@ -214,6 +215,7 @@ def cached_mart(request: Request, name: str, limit: int) -> list[dict[str, Any]]
         "risk_intelligence": " ORDER BY risk_score DESC, event_time DESC",
         "financial_arbitrage": " ORDER BY net_opportunity DESC, calculated_at DESC",
         "live_monitoring": " ORDER BY risk_score DESC, sensor_freshness_seconds ASC NULLS LAST",
+        "combined_logistics": " ORDER BY event_time DESC, record_type",
     }.get(name, "")
     rows = jsonable_encoder(get_rows(request, f"SELECT * FROM {view}{ordering} LIMIT %s", (limit,)))
     try:
@@ -229,7 +231,7 @@ def cached_mart(request: Request, name: str, limit: int) -> list[dict[str, Any]]
 
 @app.get("/", include_in_schema=False)
 def index() -> RedirectResponse:
-    return RedirectResponse("http://localhost:8091", status_code=307)
+    return RedirectResponse("/api/docs", status_code=307)
 
 
 @app.get("/api/health")
@@ -302,12 +304,18 @@ def register_container(container: ContainerCreate, request: Request) -> dict[str
     return dict(row)
 
 
-@app.get("/api/v1/containers")
+@app.get("/api/v1/containers", dependencies=[Depends(require_api_key)])
 def list_containers(request: Request, limit: int = Query(default=200, ge=1, le=1000)) -> list[dict[str, Any]]:
     return cached_mart(request, "live_monitoring", limit)
 
 
-@app.get("/api/v1/containers/{container_id}")
+@app.get("/api/v1/logistics/events", dependencies=[Depends(require_api_key)])
+def list_logistics_events(request: Request, limit: int = Query(default=200, ge=1, le=1000)) -> list[dict[str, Any]]:
+    """Return current telemetry and historical shipment observations together."""
+    return cached_mart(request, "combined_logistics", limit)
+
+
+@app.get("/api/v1/containers/{container_id}", dependencies=[Depends(require_api_key)])
 def get_container(container_id: str, request: Request) -> dict[str, Any]:
     with request.app.state.db_pool.connection() as connection:
         row = connection.execute(
@@ -345,17 +353,17 @@ def update_container_status(container_id: str, update: ContainerStatusUpdate, re
     return dict(row)
 
 
-@app.get("/api/v1/risk/containers")
+@app.get("/api/v1/risk/containers", dependencies=[Depends(require_api_key)])
 def list_container_risks(request: Request, limit: int = Query(default=200, ge=1, le=1000)) -> list[dict[str, Any]]:
     return cached_mart(request, "risk_intelligence", limit)
 
 
-@app.get("/api/v1/finance/opportunities")
+@app.get("/api/v1/finance/opportunities", dependencies=[Depends(require_api_key)])
 def list_financial_opportunities(request: Request, limit: int = Query(default=200, ge=1, le=1000)) -> list[dict[str, Any]]:
     return cached_mart(request, "financial_arbitrage", limit)
 
 
-@app.get("/api/v1/alerts")
+@app.get("/api/v1/alerts", dependencies=[Depends(require_api_key)])
 def list_alerts(request: Request, limit: int = Query(default=200, ge=1, le=1000), state: Literal["open", "acknowledged", "resolved"] | None = None) -> list[dict[str, Any]]:
     if state:
         return get_rows(request, "SELECT * FROM container_alerts WHERE state = %s ORDER BY created_at DESC LIMIT %s", (state, limit))
@@ -381,19 +389,19 @@ def ingest_market_price(price: MarketPrice, request: Request) -> dict[str, Any]:
     return {"accepted": True, "event_id": price.event_id, "topic": "market.prices", "status": "queued"}
 
 
-@app.get("/api/v1/marts")
+@app.get("/api/v1/marts", dependencies=[Depends(require_api_key)])
 def list_marts() -> list[str]:
     return list(MARTS)
 
 
-@app.get("/api/v1/marts/{name}")
+@app.get("/api/v1/marts/{name}", dependencies=[Depends(require_api_key)])
 def read_mart(name: str, request: Request, limit: int = Query(default=500, ge=1, le=5000)) -> list[dict[str, Any]]:
     if name not in MARTS:
         raise HTTPException(status_code=404, detail="Unknown mart name.")
     return cached_mart(request, name, limit)
 
 
-@app.get("/api/v1/dashboard")
+@app.get("/api/v1/dashboard", dependencies=[Depends(require_api_key)])
 def dashboard_payload(request: Request, limit: int = Query(default=500, ge=1, le=5000)) -> dict[str, Any]:
     return {
         "generated_at": datetime.now(timezone.utc).isoformat(),

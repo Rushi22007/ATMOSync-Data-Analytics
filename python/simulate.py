@@ -58,7 +58,7 @@ now = datetime.now(timezone.utc)
 post("/api/v1/market-prices", {
     "event_id": "SIM-MARKET-" + uuid4().hex,
     "product": "Avocado",
-    "location": "Demo destination",
+    "location": "Mumbai, India",
     "price_per_kg": 2.1,
     "currency": "USD",
     "observed_at": now.isoformat(),

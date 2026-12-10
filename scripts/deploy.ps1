@@ -19,6 +19,14 @@ Get-Content -LiteralPath $envFile | ForEach-Object {
     }
 }
 
+$projectName = $settings["COMPOSE_PROJECT_NAME"]
+if ([string]::IsNullOrWhiteSpace($projectName)) {
+    $projectName = "atmosync"
+}
+if ($projectName -notmatch '^[a-z0-9][a-z0-9_-]*$') {
+    throw "COMPOSE_PROJECT_NAME must contain only lowercase letters, digits, hyphens, and underscores."
+}
+
 $requiredSecrets = @(
     "POSTGRES_PASSWORD",
     "SUPERSET_DB_PASSWORD",
@@ -35,7 +43,7 @@ foreach ($name in $requiredSecrets) {
 }
 
 function Invoke-Compose {
-    docker compose --project-directory $repoRoot -f $composeFile @args
+    docker compose --project-name $projectName --project-directory $repoRoot -f $composeFile @args
     if ($LASTEXITCODE -ne 0) {
         throw "Docker Compose failed with exit code $LASTEXITCODE."
     }
@@ -44,7 +52,7 @@ function Invoke-Compose {
 function Wait-Healthy([string]$service, [int]$timeoutSeconds = 240) {
     $deadline = (Get-Date).AddSeconds($timeoutSeconds)
     while ((Get-Date) -lt $deadline) {
-        $containerId = docker compose --project-directory $repoRoot -f $composeFile ps -q $service
+        $containerId = docker compose --project-name $projectName --project-directory $repoRoot -f $composeFile ps -q $service
         if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($containerId)) {
             $state = docker inspect $containerId.Trim() --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}'
             if ($LASTEXITCODE -eq 0 -and $state.Trim() -eq "healthy") {
@@ -52,24 +60,24 @@ function Wait-Healthy([string]$service, [int]$timeoutSeconds = 240) {
                 return
             }
             if ($LASTEXITCODE -eq 0 -and $state.Trim() -in @("unhealthy", "exited", "dead")) {
-                docker compose --project-directory $repoRoot -f $composeFile logs --tail 80 $service
+                docker compose --project-name $projectName --project-directory $repoRoot -f $composeFile logs --tail 80 $service
                 throw "$service entered state '$($state.Trim())'."
             }
         }
         Start-Sleep -Seconds 3
     }
-    docker compose --project-directory $repoRoot -f $composeFile logs --tail 80 $service
+    docker compose --project-name $projectName --project-directory $repoRoot -f $composeFile logs --tail 80 $service
     throw "$service did not become healthy within $timeoutSeconds seconds."
 }
 
 Invoke-Compose config --quiet
  $requiredImages = @(
-    "atmosync-visualization-api:latest",
-    "atmosync-visualization-worker:latest",
-    "atmosync-visualization-superset:latest",
-    "atmosync-visualization-superset-init:latest",
-    "atmosync-visualization-superset-worker:latest",
-    "atmosync-visualization-superset-worker-beat:latest"
+    "$($projectName)-api:latest",
+    "$($projectName)-worker:latest",
+    "$($projectName)-superset:latest",
+    "$($projectName)-superset-init:latest",
+    "$($projectName)-superset-worker:latest",
+    "$($projectName)-superset-worker-beat:latest"
 )
 $needBuild = $Rebuild.IsPresent
 if (-not $needBuild) {
@@ -94,20 +102,42 @@ $migrations = Get-ChildItem -LiteralPath (Join-Path $repoRoot "db\migrations") -
 foreach ($migration in $migrations) {
     Write-Host "Applying $($migration.Name)"
     Get-Content -LiteralPath $migration.FullName -Raw |
-        docker compose --project-directory $repoRoot -f $composeFile exec -T backend-postgres sh -c 'psql -X -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
+        docker compose --project-name $projectName --project-directory $repoRoot -f $composeFile exec -T backend-postgres sh -c 'psql -X -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
     if ($LASTEXITCODE -ne 0) {
         throw "Migration $($migration.Name) failed."
     }
 }
 
-docker compose --project-directory $repoRoot -f $composeFile exec -T backend-postgres sh /docker-entrypoint-initdb.d/20-create-reader.sh
+docker compose --project-name $projectName --project-directory $repoRoot -f $composeFile exec -T backend-postgres sh /docker-entrypoint-initdb.d/20-create-reader.sh
 if ($LASTEXITCODE -ne 0) {
     throw "Creating or updating the read-only Superset role failed."
 }
 
-docker compose --project-directory $repoRoot -f $composeFile exec -T backend-postgres sh /docker-entrypoint-initdb.d/60-grant-reader-views.sh
+docker compose --project-name $projectName --project-directory $repoRoot -f $composeFile exec -T backend-postgres sh /docker-entrypoint-initdb.d/60-grant-reader-views.sh
 if ($LASTEXITCODE -ne 0) {
     throw "Granting read-only access to the marts failed."
+}
+
+$curatedDataset = Join-Path $repoRoot "data\processed\kaggle_smart_logistics_1000.csv"
+if (-not (Test-Path -LiteralPath $curatedDataset)) {
+    throw "The curated Kaggle dataset is missing: $curatedDataset"
+}
+$workspaceMount = "${repoRoot}:/workspace:ro"
+Invoke-Compose run --rm --no-deps --volume $workspaceMount --workdir /workspace api `
+    python /workspace/python/import_kaggle_dataset.py `
+    --input /workspace/data/processed/kaggle_smart_logistics_1000.csv
+
+Invoke-Compose run --rm --no-deps --volume $workspaceMount --workdir /workspace api `
+    python /workspace/python/seed_demo_fleet.py `
+    --input /workspace/data/processed/kaggle_smart_logistics_1000.csv
+
+if ($settings["DEMO_SIMULATOR_ENABLED"] -eq "true") {
+    Invoke-Compose --profile demo up -d demo-simulator
+} else {
+    $demoSimulator = docker compose --project-name $projectName --project-directory $repoRoot -f $composeFile --profile demo ps -q demo-simulator
+    if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($demoSimulator)) {
+        Invoke-Compose --profile demo stop demo-simulator
+    }
 }
 
 $payload = @{
@@ -137,13 +167,14 @@ if (-not [string]::IsNullOrWhiteSpace($settings["SNOWFLAKE_ACCOUNT"])) {
 
 $payloadJson = $payload | ConvertTo-Json -Depth 5 -Compress
 $payloadJson |
-    docker compose --project-directory $repoRoot -f $composeFile exec -T superset python /app/atmosync/superset_register.py
+    docker compose --project-name $projectName --project-directory $repoRoot -f $composeFile exec -T superset python /app/atmosync/superset_register.py
 if ($LASTEXITCODE -ne 0) {
     throw "Superset database and dataset registration failed."
 }
 
 Invoke-Compose exec -T superset python /app/atmosync/create_superset_dashboards.py
-Write-Host "AtmoSync backend, five operational dashboards, and the Snowflake dashboard are ready."
+Write-Host "AtmoSync backend and six analytics dashboards are ready."
 Write-Host "Superset: http://localhost:$($settings['SUPERSET_PORT'])"
 Write-Host "API docs: http://localhost:$($settings['API_PORT'])/api/docs"
 Write-Host "Live monitoring: http://localhost:$($settings['SUPERSET_PORT'])/superset/dashboard/atmosync-live-container-monitoring/"
+Write-Host "Weather and shipment insights: http://localhost:$($settings['SUPERSET_PORT'])/superset/dashboard/atmosync-weather-shipment-insights/"

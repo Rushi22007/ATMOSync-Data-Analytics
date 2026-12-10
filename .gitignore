@@ -8,3 +8,6 @@ deployment/superset/.env
 __pycache__/
 *.py[cod]
 .venv/
+
+# Keep the downloaded Kaggle original local; version the curated sample.
+data/raw/
