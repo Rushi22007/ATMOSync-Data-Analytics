@@ -80,3 +80,12 @@ Risk scoring is a configured threshold heuristic, not a trained predictive model
 ## Reference
 
 The sensor-streaming concept was informed by the public [Data-analyst-Infotact repository](https://github.com/Subodh-kumar007/Data-analyst-Infotact). That repository has no declared license; its code and assets are not included here. The separate CogniStream developer-analytics project from that repository is outside AtmoSync's scope.
+
+## Standalone micro-climate preview
+
+Open `index.html` in a browser to view the interactive container-level
+temperature and humidity preview. It is a standalone static page with
+illustrative sample data, separate from the live API and Superset dashboards.
+Its spoilage-risk estimates and commodity thresholds are not operationally
+validated; calibrate them against validated handling guidance and actual
+shipment data before operational use.
