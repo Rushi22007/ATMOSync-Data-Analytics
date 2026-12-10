@@ -43,6 +43,7 @@ services:
       KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
       KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
       KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_OFFSETS_TOPIC_NUM_PARTITIONS: 3
       KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
       KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
       KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
@@ -51,11 +52,11 @@ services:
     volumes:
       - kafka-data:/var/lib/kafka/data
     healthcheck:
-      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list >/dev/null 2>&1"]
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 >/dev/null 2>&1"]
       interval: 10s
-      timeout: 15s
+      timeout: 20s
       retries: 20
-      start_period: 60s
+      start_period: 120s
     restart: unless-stopped
 
   kafka-init:
@@ -198,7 +199,7 @@ services:
       SUPERSET_PORT: ${SUPERSET_PORT:-8091}
     command: ["bash", "/app/atmosync/docker-bootstrap.sh", "app-gunicorn"]
     ports:
-      - "127.0.0.1:${SUPERSET_PORT:-8091}:8090"
+      - "${SUPERSET_BIND_ADDRESS:-127.0.0.1}:${SUPERSET_PORT:-8091}:8090"
     volumes:
       - superset-home:/app/superset_home
       - ./python/superset_register.py:/app/atmosync/superset_register.py:ro

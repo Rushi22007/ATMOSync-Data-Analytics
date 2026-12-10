@@ -57,7 +57,7 @@ The simulator writes synthetic data; it does not represent live customer telemet
 - API health: `http://localhost:8001/api/health`
 - API documentation: `http://localhost:8001/api/docs`
 
-Ports are configurable in `.env`. This workstation copy uses Superset `8092`, API `8002`, and PostgreSQL `5435` so it can run alongside the existing local stack. A clean clone uses the defaults above. Services bind to localhost by default; use a secured team deployment for shared access.
+Ports are configurable in `.env`. This workstation copy uses Superset `8092`, API `8002`, and PostgreSQL `5435` so it can run alongside the existing local stack. A clean clone uses the defaults above. Superset binds to localhost by default. For same-network team access, set `SUPERSET_BIND_ADDRESS=0.0.0.0` in `.env` and share `http://<workstation-private-ip>:<SUPERSET_PORT>` with teammates on the trusted LAN. Keep API and database ports bound to localhost, use Superset authentication, and do not expose these development ports to the public internet.
 
 ## Data sources
 

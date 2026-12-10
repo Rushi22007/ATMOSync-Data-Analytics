@@ -11,6 +11,7 @@ AtmoSync provides a Dockerized sensor-ingestion and analytics stack with Apache 
 3. Start/provision the stack with `.\scripts\deploy.ps1`.
 4. Add synthetic demo data with `docker compose --profile tools run --rm simulator`.
 5. Open Superset at `http://localhost:8092` for this workstation copy. Use the local `SUPERSET_ADMIN_USERNAME` and `SUPERSET_ADMIN_PASSWORD` values from `.env`.
+6. For teammates on the same trusted network, set `SUPERSET_BIND_ADDRESS=0.0.0.0` in `.env`, restart the stack, and share `http://<workstation-private-ip>:8092`. Teammates still sign in to Superset.
 
 The demo simulator creates synthetic records. Replace it with the client's approved telemetry feed before using dashboard values for operational decisions.
 
@@ -25,7 +26,7 @@ The demo simulator creates synthetic records. Replace it with the client's appro
 
 ## Access and security
 
-The default host binding is localhost-only. The local dashboard URL is not a team-wide share link. For a team handover, deploy behind the organization's approved authenticated HTTPS access path; do not expose the development Compose ports directly to the internet.
+The default host binding is localhost-only. LAN access is available by setting `SUPERSET_BIND_ADDRESS=0.0.0.0`; only the Superset UI is bound to the LAN, while the API and databases stay on localhost. Restrict sharing to a trusted network and do not expose the development Compose ports directly to the internet.
 
 Keep all passwords, API keys and Snowflake connection values in a protected `.env` or secret manager. The public repository contains only `.env.example` placeholders.
 

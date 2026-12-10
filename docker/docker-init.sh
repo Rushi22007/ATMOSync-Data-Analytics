@@ -1,7 +1,18 @@
 #!/bin/bash
 set -eu
 
-superset db upgrade
+attempt=1
+max_attempts=30
+until superset db upgrade; do
+  if [ "$attempt" -ge "$max_attempts" ]; then
+    echo "Superset metadata database did not become reachable after ${max_attempts} attempts." >&2
+    exit 1
+  fi
+  echo "Superset metadata database is not reachable yet (attempt ${attempt}/${max_attempts}); retrying in 2 seconds."
+  attempt=$((attempt + 1))
+  sleep 2
+done
+
 superset init
 
 python - <<'PY'
