@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="232" height="48" viewBox="0 0 232 48" role="img" aria-labelledby="title">
+  <title id="title">AtmoSync Analytics</title>
+  <rect x="4" y="4" width="40" height="40" rx="12" fill="#142B3D" stroke="#476176" stroke-width="1"/>
+  <path d="M10 26h6l4-10 5 16 5-12 3 6h5" fill="none" stroke="#39D4B4" stroke-linecap="round" stroke-linejoin="round" stroke-width="2.7"/>
+  <circle cx="35" cy="20" r="2.2" fill="#6AA3F0"/>
+  <text x="54" y="25" fill="#F5F7FA" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="20" font-weight="700" letter-spacing="-.45">AtmoSync</text>
+  <text x="55" y="39" fill="#8FB8F0" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="8" font-weight="700" letter-spacing="2.1">ANALYTICS</text>
+</svg>

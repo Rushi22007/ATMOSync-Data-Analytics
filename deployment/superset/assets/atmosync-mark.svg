@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 48 48" role="img" aria-labelledby="title">
+  <title id="title">AtmoSync</title>
+  <rect x="3" y="3" width="42" height="42" rx="13" fill="#142B3D"/>
+  <path d="M9 25h7l4-11 6 19 5-13 3 5h5" fill="none" stroke="#39D4B4" stroke-linecap="round" stroke-linejoin="round" stroke-width="2.8"/>
+  <circle cx="36" cy="18" r="2.2" fill="#3979D6"/>
+</svg>
